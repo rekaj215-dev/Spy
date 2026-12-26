@@ -382,7 +382,7 @@ const MAXP=15;
 
 /* ---------- saved state ---------- */
 const KEY="spy-game-v1";
-const fresh=()=>({players:[],own:[],mode:"secret",spies:1,know:false,cats:{everyday:true,screen:true,jewish:true,own:true},used:[],round:null});
+const fresh=()=>({players:[],own:[],mode:"secret",spies:1,know:false,cats:{everyday:true,screen:true,jewish:true,own:true},used:[],round:null,deal:"pass",join:null});
 let S=fresh();
 try{const j=JSON.parse(localStorage.getItem(KEY));if(j)S=Object.assign(fresh(),j)}catch(e){}
 const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}};
@@ -391,6 +391,20 @@ let view="home",msg="",armed="",offline=null,lock=0;
 if(S.round){view="round";if(S.round.step==="card")S.round.step="pass"}
 
 /* ---------- helpers ---------- */
+// A texted link carries the whole round, lightly scrambled so nobody reads the word by glancing at it.
+const pack=o=>{const b=new TextEncoder().encode(JSON.stringify(o)),k=1+rnd(255);let t=String.fromCharCode(k);b.forEach((x,i)=>t+=String.fromCharCode(x^((k*(i+7)+i*31)&255)));return btoa(t).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"")};
+const unpack=c=>{const t=atob(c.replace(/-/g,"+").replace(/_/g,"/")),k=t.charCodeAt(0),b=new Uint8Array(t.length-1);for(let i=0;i<b.length;i++)b[i]=t.charCodeAt(i+1)^((k*(i+7)+i*31)&255);return JSON.parse(new TextDecoder().decode(b))};
+const linkFor=r=>location.origin+location.pathname+"#r="+pack([r.mode==="similar"?1:0,r.word,r.alt,r.ids.map(i=>P_(i).name),r.spies.map(i=>r.ids.indexOf(i)),r.know?1:0,r.ids.indexOf(r.first)]);
+let joined=null;
+function readLink(){
+ const m=location.hash.match(/^#r=([\w-]+)/);if(!m)return false;
+ view="join";joined=null;
+ try{const d=unpack(m[1]);if(!Array.isArray(d[3])||!Array.isArray(d[4]))throw 0;
+  joined={mode:d[0]?"similar":"secret",word:String(d[1]),alt:String(d[2]),names:d[3].map(String),ids:d[3].map((_,i)=>i),spies:d[4],know:!!d[5],first:d[6]};
+  if(!S.join||S.join.code!==m[1])S.join={code:m[1],me:null,sure:false};S.join.open=false;
+ }catch(e){}
+ return true;
+}
 const app=document.getElementById("app");
 const esc=s=>String(s).replace(/[&<>"']/g,c=>"&#"+c.charCodeAt(0)+";");
 const rnd=n=>{const a=new Uint32Array(1),m=Math.floor(4294967296/n)*n;do crypto.getRandomValues(a);while(a[0]>=m);return a[0]%n};
@@ -414,7 +428,7 @@ function startRound(){
  // built-in pairs can go either way round; your own main word stays the main word in Secret Word
  if(S.mode==="similar"&&rnd(2))[word,alt]=[alt,word];
  const ids=ps.map(p=>p.id);
- S.round={mode:S.mode,ids,word,alt,spies:shuffle(ids).slice(0,spiesNow()),know:S.know&&S.mode==="secret",first:ids[rnd(ids.length)],i:0,step:"pass",peek:null,votes:[],won:null,stolen:false};
+ S.round={mode:S.mode,ids,word,alt,spies:shuffle(ids).slice(0,spiesNow()),know:S.know&&S.mode==="secret",first:ids[rnd(ids.length)],i:0,step:S.deal==="link"?"send":"pass",link:S.deal==="link",peek:null,votes:[],won:null,stolen:false};
  view="round";
 }
 function finish(groupWon,stolen){
@@ -445,6 +459,10 @@ function home(){
   ${mx<3?`<p class="note">${mx<2?"2 spies need 5 players. 3 need 7.":"3 spies need 7 players."}</p>`:""}
   ${!sim&&sp>1?`<button class="row sep" role="switch" data-a="know" aria-checked="${S.know}"><b>Spies know each other</b><span class="sw"></span></button>`:""}
  </section>
+ <section class="panel"><h2>Dealing the cards</h2><div class="modes">
+  <button class="mode" data-a="deal" data-v="pass" aria-pressed="${S.deal!=="link"}"><b>Pass one phone</b><span>Works with no internet</span></button>
+  <button class="mode" data-a="deal" data-v="link" aria-pressed="${S.deal==="link"}"><b>Text a link</b><span>Everyone uses their own phone. Needs internet</span></button>
+ </div></section>
  <section class="panel"><h2>Words</h2><div class="chips">
   ${Object.keys(WORDS).map(k=>`<button class="chip" data-a="cat" data-v="${k}" aria-pressed="${!!S.cats[k]}">${WORDS[k].name}</button>`).join("")}
   <button class="chip" data-a="cat" data-v="own" aria-pressed="${!!S.cats.own}">Our own (${S.own.length})</button></div>
@@ -472,7 +490,7 @@ function scores(){
 }
 function help(){
  return head("How to play")+`<section class="panel"><ol>
- <li>Pass the phone around. Each person looks at their card alone, then hides it.</li>
+ <li>Pass the phone around, or text everyone the link. Each person looks at their card alone, then hides it.</li>
  <li>Take turns giving one short clue about your word. Prove you know it without giving it away.</li>
  <li>Talk it out, then agree on who to accuse. You accuse as many people as there are spies.</li>
  <li>Catch every spy and they get one last guess at the word. If they get it right, they steal the win.</li>
@@ -480,23 +498,39 @@ function help(){
  <section class="panel"><h2>Secret Word</h2><p>Spies see "You're the spy" and no word. They have to blend in.</p></section>
  <section class="panel"><h2>Similar Word</h2><p>Spies get a different but close word, and nobody is told they're a spy. If your clues don't match everyone else's, it might be you.</p></section>`;
 }
+function cardText(r,id,nm){
+ const spy=r.spies.includes(id);
+ if(spy&&r.mode==="secret"){const mates=r.spies.filter(x=>x!==id),many=mates.length>1;
+  return ["Your card","You're the spy",mates.length?(r.know?`Your fellow ${many?"spies":"spy"}: ${nm(mates)}.`:`There ${many?"are":"is"} ${mates.length} other ${many?"spies":"spy"}. You don't know who.`):"Blend in and work out the word."]}
+ return ["Your word",spy?r.alt:r.word,r.mode==="similar"?"Someone has a different word. It could be you.":`Don't make it easy for the ${r.spies.length===1?"spy":"spies"}.`];
+}
+function cardPage(name,label,main,sub,btn,act){
+ return `<div class="full"><p class="count">${esc(name)}'s eyes only</p><div class="mid"><div class="cardbox"><span>${label}</span><h1 class="big" style="font-size:${size(main,56)}px">${esc(main)}</h1><p>${esc(sub)}</p></div></div><button class="btn" data-a="${act}">${btn}</button></div>`;
+}
+// What people see after tapping the link in the group text.
+function join(){
+ const r=joined,j=S.join,mine=`<button class="btn alt" data-a="leave">Go to the full game</button>`;
+ if(!r)return `<div class="full"><div class="mid"><h1 class="big" style="font-size:36px">This link is incomplete</h1><p>Ask for the round's link again.</p></div>${mine}</div>`;
+ if(j.me===null)return `<div class="top"><h1>Who are you?</h1></div><p>Tap your own name to see your card for this round.</p><div class="pick">${r.names.map((n,i)=>`<button data-a="iam" data-v="${i}">${esc(n)}</button>`).join("")}</div>`;
+ const n=r.names[j.me];document.body.style.background=COLORS[j.me%COLORS.length];
+ if(j.open){const nm=ids=>{const a=ids.map(i=>r.names[i]);return a.length<2?a.join(""):a.slice(0,-1).join(", ")+" and "+a[a.length-1]},[a,b,c]=cardText(r,j.me,nm);return cardPage(n,a,b,c,"Hide my card","jhide")}
+ if(!j.sure)return `<div class="full"><div class="mid"><h1 class="big" style="font-size:${size(n,72)}px">${esc(n)}</h1><p>Make sure nobody can see your screen.</p></div><div style="display:grid;gap:8px"><button class="btn" data-a="jshow">I'm ${esc(n)}, show my card</button><button class="btn alt" data-a="notme">That's not me</button></div></div>`;
+ return `<div class="full"><div class="mid"><h1 class="big" style="font-size:44px">You're in, ${esc(n)}</h1><p style="max-width:32ch">${r.first===j.me?"You give":esc(r.names[r.first])+" gives"} the first clue. Every round has its own link, so watch the chat for the next one.</p></div><div style="display:grid;gap:8px"><button class="btn" data-a="jshow">See my card again</button>${mine}</div></div>`;
+}
 function round(){
  const r=S.round,k=r.spies.length,sp=k===1?"spy":"spies";
  document.body.style.background="";
  if(r.step==="pass"||r.step==="card"){
   const id=r.peek||r.ids[r.i],p=P_(id),spy=r.spies.includes(id);
   document.body.style.background=COLORS[r.ids.indexOf(id)%COLORS.length];
-  if(r.step==="pass")return `<div class="full"><p class="count">${r.peek?"Second look":`Player ${r.i+1} of ${r.ids.length}`}</p><div class="mid"><p>Pass the phone to</p><h1 class="big" style="font-size:${size(p.name,72)}px">${esc(p.name)}</h1><p>Everyone else, look away.</p></div><button class="btn" data-a="show">I'm ${esc(p.name)}, show my card</button></div>`;
-  let label,main,sub;
-  if(spy&&r.mode==="secret"){label="Your card";main="You're the spy";
-   const mates=r.spies.filter(x=>x!==id);
-   sub=mates.length?(r.know?`Your fellow ${mates.length>1?"spies":"spy"}: ${names(mates)}.`:`There ${mates.length>1?"are":"is"} ${mates.length} other ${mates.length>1?"spies":"spy"}. You don't know who.`):"Blend in and work out the word."}
-  else{label="Your word";main=spy?r.alt:r.word;sub=r.mode==="similar"?"Someone has a different word. It could be you.":`Don't make it easy for the ${sp}.`}
-  return `<div class="full"><p class="count">${esc(p.name)}'s eyes only</p><div class="mid"><div class="cardbox"><span>${label}</span><h1 class="big" style="font-size:${size(main,56)}px">${esc(main)}</h1><p>${esc(sub)}</p></div></div><button class="btn" data-a="hide">${r.peek||r.i===r.ids.length-1?"Hide my card":"Hide and pass"}</button></div>`;
+  if(r.step==="pass")return `<div class="full"><p class="count">${r.peek?(r.link?"Your card":"Second look"):`Player ${r.i+1} of ${r.ids.length}`}</p><div class="mid"><p>Pass the phone to</p><h1 class="big" style="font-size:${size(p.name,72)}px">${esc(p.name)}</h1><p>Everyone else, look away.</p></div><button class="btn" data-a="show">I'm ${esc(p.name)}, show my card</button></div>`;
+  const [label,main,sub]=cardText(r,id,names);
+  return cardPage(p.name,label,main,sub,r.peek||r.i===r.ids.length-1?"Hide my card":"Hide and pass","hide");
  }
  const cancel=`<button class="btn ${armed==="quit"?"bad":"alt"}" data-a="quit">${armed==="quit"?"Tap again to end this round":"End round without scoring"}</button>`;
- if(r.step==="talk")return `<div class="full"><p class="count">${k===1?"1 spy is":k+" spies are"} at the table</p><div class="mid"><p>First clue goes to</p><h1 class="big" style="font-size:${size(P_(r.first).name,72)}px">${esc(P_(r.first).name)}</h1><p style="max-width:32ch">Go around giving one short clue each. When you're ready, agree on who to accuse.</p></div><div style="display:grid;gap:8px"><button class="btn" data-a="step" data-v="vote">Vote</button><button class="btn alt" data-a="step" data-v="again">Someone forgot their card</button>${cancel}</div></div>`;
- if(r.step==="again")return `<div class="top"><h1>Who needs another look?</h1></div><div class="pick">${r.ids.map(id=>`<button data-a="peek" data-v="${id}">${esc(P_(id).name)}</button>`).join("")}</div><button class="btn alt" data-a="step" data-v="talk">Back</button>`;
+ if(r.step==="send")return `<div class="full"><p class="count">${r.ids.length} players, ${k===1?"1 spy":k+" spies"}</p><div class="mid"><h1 class="big" style="font-size:40px">Text everyone their card</h1><p style="max-width:32ch">Send this link to your group chat. Each person taps it, picks their name and sees only their own card.</p>${msg?`<p class="why">${esc(msg)}</p>`:""}</div><div style="display:grid;gap:8px"><button class="btn" data-a="share">Text the link</button><button class="btn alt" data-a="step" data-v="again">See my card on this phone</button><button class="btn alt" data-a="step" data-v="talk">Everyone has their card</button>${cancel}</div></div>`;
+ if(r.step==="talk")return `<div class="full"><p class="count">${k===1?"1 spy is":k+" spies are"} at the table</p><div class="mid"><p>First clue goes to</p><h1 class="big" style="font-size:${size(P_(r.first).name,72)}px">${esc(P_(r.first).name)}</h1><p style="max-width:32ch">Go around giving one short clue each. When you're ready, agree on who to accuse.</p></div><div style="display:grid;gap:8px"><button class="btn" data-a="step" data-v="vote">Vote</button><button class="btn alt" data-a="step" data-v="${r.link?"send":"again"}">${r.link?"Back to the link":"Someone forgot their card"}</button>${cancel}</div></div>`;
+ if(r.step==="again")return `<div class="top"><h1>${r.link?"Which one is you?":"Who needs another look?"}</h1></div><div class="pick">${r.ids.map(id=>`<button data-a="peek" data-v="${id}">${esc(P_(id).name)}</button>`).join("")}</div><button class="btn alt" data-a="step" data-v="${r.link?"send":"talk"}">Back</button>`;
  if(r.step==="vote"){const v=r.votes.length;
   return `<div class="top"><h1>${k===1?"Who's the spy?":"Who are the "+k+" spies?"}</h1></div><p>${k===1?"Agree on one person.":`Agree on ${k} people. You have to catch all ${k}.`}</p><div class="pick">${r.ids.map(id=>`<button data-a="vote" data-v="${id}" aria-pressed="${r.votes.includes(id)}">${esc(P_(id).name)}</button>`).join("")}</div><div class="stick"><button class="btn" data-a="accuse" ${v===k?"":"disabled"}>${v===k?"Accuse "+esc(names(r.votes)):`Pick ${k-v} ${v?"more":k===1?"person":"people"}`}</button><button class="btn alt" data-a="step" data-v="talk">Keep talking</button></div>`}
  if(r.step==="guess")return `<div class="full"><div class="mid"><h1 class="big" style="font-size:44px">Caught!</h1><p style="font-size:20px"><b>${esc(names(r.spies))}</b> ${k===1?"was the spy":"were the spies"}.</p><p style="max-width:32ch">${k===1?"You get":"Spies, agree on"} one guess at ${r.mode==="similar"?"the word everyone else had":"the word"}. Say it out loud before anyone taps.</p></div><button class="btn" data-a="step" data-v="judge">Show the word</button></div>`;
@@ -508,12 +542,12 @@ function round(){
  <section class="panel"><h2>Scores</h2>${table(r.ids,r.gain)}</section>
  <div class="stick"><button class="btn" data-a="next">Play again</button><button class="btn alt" data-a="done">Change players or settings</button></div>`;
 }
-const VIEWS={home,players,own,scores,help,round};
+const VIEWS={home,players,own,scores,help,round,join};
 let shown="";
 function draw(){
  if(view!=="round")document.body.style.background="";
  app.innerHTML=VIEWS[view]();save();
- const r=S.round,at=view+(view==="round"?r.step+r.i:"");if(at!==shown){scrollTo(0,0);lock=Date.now()+350;shown=at}
+ const r=S.round,at=view+(view==="round"?r.step+r.i:view==="join"&&S.join?S.join.me+"/"+S.join.open:"");if(at!==shown){scrollTo(0,0);lock=Date.now()+350;shown=at}
 }
 
 /* ---------- actions ---------- */
@@ -526,8 +560,14 @@ const A={
  reset(){if(armed!=="reset"){armed="reset";return true}S.players.forEach(p=>p.score=0)},
  start(){startRound()},
  show(){S.round.step="card"},
- hide(){const r=S.round;if(r.peek){r.peek=null;r.step="talk"}else if(++r.i>=r.ids.length)r.step="talk";else r.step="pass"},
- step(v){S.round.step=v},
+ hide(){const r=S.round;if(r.peek){r.peek=null;r.step=r.link?"send":"talk"}else if(++r.i>=r.ids.length)r.step="talk";else r.step="pass"},
+ step(v){S.round.step=v;msg=""},
+ deal(v){S.deal=v},
+ share(){const url=linkFor(S.round),text="Spy: tap the link, pick your name and see your card.";msg="";
+  const copy=()=>{const ok=()=>{msg="Link copied. Paste it into your group chat.";draw()},no=()=>{msg="Couldn't copy the link. Open the game in Safari and try again.";draw()};navigator.clipboard?navigator.clipboard.writeText(text+"\n"+url).then(ok,no):no()};
+  if(navigator.share)navigator.share({text,url}).catch(e=>{if(e.name!=="AbortError")copy()});else copy()},
+ iam(v){S.join.me=+v},notme(){S.join.me=null},jshow(){S.join.sure=true;S.join.open=true},jhide(){S.join.open=false},
+ leave(){history.replaceState(null,"",location.pathname);joined=null;view=S.round?"round":"home"},
  peek(v){S.round.peek=v;S.round.step="pass"},
  vote(v){const r=S.round,i=r.votes.indexOf(v);if(i>=0)r.votes.splice(i,1);else{if(r.votes.length>=r.spies.length){if(r.spies.length>1)return;r.votes=[]}r.votes.push(v)}},
  accuse(){const r=S.round;if(r.votes.every(x=>r.spies.includes(x)))r.step="guess";else finish(false,false)},
@@ -557,7 +597,8 @@ app.addEventListener("change",e=>{
  if(n&&!S.players.some(q=>q!==p&&q.name.toLowerCase()===n.toLowerCase())){p.name=n;save()}else i.value=p.name;
 });
 // Leaving the app while a card is open hides it again.
-document.addEventListener("visibilitychange",()=>{if(document.hidden&&S.round&&S.round.step==="card"){S.round.step="pass";draw()}});
+document.addEventListener("visibilitychange",()=>{if(document.hidden&&S.round&&S.round.step==="card"){S.round.step="pass";draw()}if(document.hidden&&view==="join"&&S.join&&S.join.open){S.join.open=false;draw()}});
+addEventListener("hashchange",()=>{if(readLink())draw()});
 
 /* ---------- offline ---------- */
 if("serviceWorker" in navigator&&location.protocol.startsWith("http")){
@@ -566,7 +607,7 @@ if("serviceWorker" in navigator&&location.protocol.startsWith("http")){
  navigator.serviceWorker.register("./sw.js").then(check,()=>{offline=null;if(view==="home")draw()});
  try{navigator.storage&&navigator.storage.persist&&navigator.storage.persist()}catch(e){}
 }
-draw();
+readLink();draw();
 </script>
 </body>
 </html>
